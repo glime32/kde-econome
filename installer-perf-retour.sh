@@ -21,13 +21,14 @@ install -m 755 target/release/perf-retour "$HOME/.local/bin/perf-retour"
 
 cat > "$UNIT" <<'EOF'
 [Unit]
-Description=Quitte Performance après 5 min sans grosse charge CPU
+Description=Quitte Performance après 8 min vraiment calmes (moins de 15 % de CPU, et sur batterie ni stylet ni vidéo) et au débranchement
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
 ExecStart=%h/.local/bin/perf-retour
-# Environment=PERF_RETOUR_DELAI=600 PERF_RETOUR_SEUIL=25
+# sa réponse B1 du 24/11 : « faut vrm que se soit calme et plutot 7-10min de calme »
+Environment=PERF_RETOUR_DELAI=480 PERF_RETOUR_DELAI_BATTERIE=480 PERF_RETOUR_SEUIL=15
 Restart=always
 RestartSec=10
 Nice=10

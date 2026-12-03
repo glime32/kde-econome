@@ -1,0 +1,9 @@
+#!/bin/sh
+# epp-remettre <valeur> : remet l'EPP de tous les cœurs (lancé en root par perf-retour, via sudo -n)
+case $1 in
+performance | balance_performance | balance_power | power) ;;
+*) echo "epp-remettre : valeur refusée" >&2; exit 2 ;;
+esac
+for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
+	echo "$1" > "$f" || exit 1
+done
