@@ -1,6 +1,9 @@
 // perf-retour: Performance picked by hand, then forgotten. Once the CPU has been
-// quiet for a while, go back to Balanced on AC, Power Saver on battery.
-// Unplugging while in Performance goes to Power Saver at once.
+// quiet for a while, go back to Balanced on AC, and on battery to Balanced above 40 %,
+// Power Saver at 40 % or less (his answers LB2a and LB3 of 18/12: no lag on battery).
+// Unplugging while in Performance leaves it at once.
+// On battery it also follows UPower: unplugged at 40 % or less, or Balanced when the
+// battery goes down to 40 %, means Power Saver.
 // On battery, quiet also means: no pen or finger on the screen, and no video or
 // presentation keeping the screen on (his choice of 24/11: "vraiment calme", 7-10 min).
 //
@@ -18,7 +21,8 @@
 //               perf-retour historique
 // Tuning (env): PERF_RETOUR_DELAI seconds of quiet on AC (480), PERF_RETOUR_DELAI_BATTERIE
 //               on battery (480), PERF_RETOUR_SEUIL % of all cores below which it is
-//               quiet (15), PERF_RETOUR_PAS (30)
+//               quiet (15), PERF_RETOUR_PAS (30), PERF_RETOUR_BAS battery % at or under
+//               which battery means Power Saver (40)
 
 use dbus::arg::{PropMap, RefArg, Variant};
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
@@ -33,18 +37,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+// `perf-retour etat | head` must not panic once the pipe is closed
+macro_rules! out {
+    ($($t:tt)*) => {{
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
 const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const PROPS: &str = "org.freedesktop.DBus.Properties";
 const T: Duration = Duration::from_secs(5);
 const EPP_HELPER: &str = "/usr/local/bin/epp-remettre";
 const EPP_DELAY: Duration = Duration::from_secs(3);
+const UPOWER: &str = "org.freedesktop.UPower";
+// PowerDevil sets its battery profile right after unplugging: act after it
+const UNPLUG_DELAY: Duration = Duration::from_secs(2);
 
 struct Settings {
     quiet_for: Duration,
     quiet_on_battery: Duration,
     threshold: f64,
     step: Duration,
+    low: u32,
 }
 
 fn env_num(var: &str, default: f64) -> f64 {
@@ -58,6 +73,7 @@ impl Settings {
             quiet_on_battery: Duration::from_secs_f64(env_num("PERF_RETOUR_DELAI_BATTERIE", 480.0)),
             threshold: env_num("PERF_RETOUR_SEUIL", 15.0),
             step: Duration::from_secs_f64(env_num("PERF_RETOUR_PAS", 30.0)),
+            low: env_num("PERF_RETOUR_BAS", 40.0) as u32,
         }
     }
 }
@@ -79,6 +95,10 @@ fn on_battery() -> bool {
         }
     }
     mains
+}
+
+fn capacity() -> u32 {
+    read("/sys/class/power_supply/BAT0/capacity").parse().unwrap_or(100)
 }
 
 /// (busy, total) jiffies over all cores, first line of /proc/stat
@@ -143,11 +163,19 @@ fn human(d: Duration) -> String {
     }
 }
 
-fn leave_performance(bus: &Connection, why: &str) {
-    let (target, icon, name) = if on_battery() {
-        ("power-saver", "battery-profile-powersave", "Économie")
-    } else {
-        ("balanced", "battery-profile-balanced", "Équilibré")
+fn battery_target(low: u32) -> &'static str {
+    if capacity() > low { "balanced" } else { "power-saver" }
+}
+
+fn leave_performance(bus: &Connection, low: u32, why: &str) {
+    let target = if on_battery() { battery_target(low) } else { "balanced" };
+    set_profile(bus, target, why);
+}
+
+fn set_profile(bus: &Connection, target: &str, why: &str) {
+    let (icon, name) = match target {
+        "power-saver" => ("battery-profile-powersave", "Économie"),
+        _ => ("battery-profile-balanced", "Équilibré"),
     };
     match ppd(bus).set(PPD, "ActiveProfile", target.to_string()) {
         Ok(()) => {
@@ -258,6 +286,21 @@ fn run() -> Result<(), dbus::Error> {
         }),
     );
 
+    let power = Arc::new(AtomicBool::new(false));
+    let rule = MatchRule::new_signal(PROPS, "PropertiesChanged").with_sender(UPOWER);
+    bus.add_match_no_cb(&rule.match_str())?;
+    let flag = power.clone();
+    bus.start_receive(
+        rule.static_clone(),
+        Box::new(move |_, _| {
+            flag.store(true, Ordering::Relaxed);
+            true
+        }),
+    );
+    let mut power_battery = on_battery();
+    let mut power_capacity = capacity();
+    let mut low_at: Option<Instant> = None;
+
     let mut watching = false;
     let mut last: Option<(Instant, u64, u64)> = None;
     let mut quiet_since: Option<Instant> = None;
@@ -283,7 +326,25 @@ fn run() -> Result<(), dbus::Error> {
             }
         }
 
+        if power.swap(false, Ordering::Relaxed) {
+            let (bat, cap) = (on_battery(), capacity());
+            if bat && !power_battery {
+                low_at = Some(Instant::now() + UNPLUG_DELAY);
+            } else if bat && power_capacity > s.low && cap <= s.low && current.as_deref() == Some("balanced") && !held(&bus) {
+                set_profile(&bus, "power-saver", &format!("Batterie à {cap} %"));
+            }
+            power_battery = bat;
+            power_capacity = cap;
+        }
+
         let now = Instant::now();
+        if low_at.is_some_and(|t| now >= t) {
+            low_at = None;
+            let cap = capacity();
+            if on_battery() && cap <= s.low && profile(&bus).as_deref() == Some("balanced") && !held(&bus) {
+                set_profile(&bus, "power-saver", &format!("Débranché à {cap} %"));
+            }
+        }
         if check_at.is_some_and(|t| now >= t) {
             check_at = None;
             if let Some(p) = &current {
@@ -304,7 +365,7 @@ fn run() -> Result<(), dbus::Error> {
                     quiet_since = None;
                 } else if unplugged {
                     quiet_since = None;
-                    leave_performance(&bus, "Débranché en Performance");
+                    leave_performance(&bus, s.low, "Débranché en Performance");
                 } else if total > total0 && load < s.threshold && !(battery && touched) {
                     let since = *quiet_since.get_or_insert(at);
                     if now - since >= wait {
@@ -316,7 +377,7 @@ fn run() -> Result<(), dbus::Error> {
                             }
                             None => {
                                 quiet_since = None;
-                                leave_performance(&bus, &format!("Performance sans usage depuis {}", human(wait)));
+                                leave_performance(&bus, s.low, &format!("Performance sans usage depuis {}", human(wait)));
                             }
                         }
                     }
@@ -330,7 +391,7 @@ fn run() -> Result<(), dbus::Error> {
             Some((at, _, _)) => (at + s.step).saturating_duration_since(Instant::now()),
             None => Duration::from_secs(86400),
         };
-        if let Some(t) = check_at {
+        for t in [check_at, low_at].into_iter().flatten() {
             timeout = timeout.min(t.saturating_duration_since(Instant::now()));
         }
         bus.process(timeout)?;
@@ -351,21 +412,23 @@ fn main() {
             let bus = Connection::new_system().ok();
             let prof = bus.as_ref().and_then(profile).unwrap_or_else(|| "?".into());
             let hold = bus.as_ref().is_some_and(held);
-            println!("profil   : {prof}{}", if hold { " (réservé par un programme)" } else { "" });
+            out!("profil   : {prof}{}", if hold { " (réservé par un programme)" } else { "" });
             if on_battery() {
-                println!("retour   : après {} sous {} % de CPU, sans stylet ni vidéo, vers Économie (batterie)", human(s.quiet_on_battery), s.threshold);
+                out!("retour   : après {} sous {} % de CPU, sans stylet ni vidéo, vers Équilibré au-dessus de {} %, Économie dessous (batterie à {} %)", human(s.quiet_on_battery), s.threshold, s.low, capacity());
             } else {
-                println!("retour   : après {} sous {} % de CPU, vers Équilibré (secteur) ; au débranchement, Économie tout de suite", human(s.quiet_for), s.threshold);
+                out!("retour   : après {} sous {} % de CPU, vers Équilibré (secteur) ; au débranchement, tout de suite Équilibré au-dessus de {} %, Économie dessous", human(s.quiet_for), s.threshold, s.low);
             }
-            println!("stylet   : {} interruptions · écran gardé allumé par : {}", pen_count(), screen_kept_on().unwrap_or_else(|| "personne".into()));
+            out!("stylet   : {} interruptions · écran gardé allumé par : {}", pen_count(), screen_kept_on().unwrap_or_else(|| "personne".into()));
             let want = expected_epp(&prof, on_battery()).unwrap_or("?");
-            println!("EPP      : {} (attendu {want})", summary(&epp_values()));
+            out!("EPP      : {} (attendu {want})", summary(&epp_values()));
             let hist = fs::read_to_string(history_path()).unwrap_or_default();
             let lines: Vec<&str> = hist.lines().skip(1).collect();
             let fixes = lines.iter().filter(|l| !l.ends_with("\tok")).count();
-            println!("historique : {} vérifications, {fixes} corrections ({})", lines.len(), history_path().display());
+            out!("historique : {} vérifications, {fixes} corrections ({})", lines.len(), history_path().display());
         }
-        ["historique"] => print!("{}", fs::read_to_string(history_path()).unwrap_or_default()),
+        ["historique"] => {
+            let _ = std::io::stdout().write_all(fs::read_to_string(history_path()).unwrap_or_default().as_bytes());
+        }
         _ => {
             eprintln!("usage : perf-retour [etat|historique]");
             std::process::exit(2);
