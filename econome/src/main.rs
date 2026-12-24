@@ -27,9 +27,19 @@ const T: Duration = Duration::from_secs(5);
 const AC_POLL: Duration = Duration::from_secs(5 * 60);
 const BT_SETTLE: Duration = Duration::from_secs(2);
 
-fn delay(var: &str, default_min: u64) -> Duration {
-    let secs = std::env::var(var).ok().and_then(|v| v.parse().ok());
-    Duration::from_secs(secs.unwrap_or(default_min * 60))
+/// In seconds; "jamais" (never) gives None.
+fn delay(value: Option<&str>, default_min: u64) -> Option<Duration> {
+    if value == Some("jamais") {
+        return None;
+    }
+    let secs = value.and_then(|v| v.parse().ok());
+    Some(Duration::from_secs(secs.unwrap_or(default_min * 60)))
+}
+
+/// A day at most: libdbus counts milliseconds on 32 bits and aborts on a longer wait.
+fn sleep_time(wake: Option<Instant>, now: Instant) -> Duration {
+    const DAY: Duration = Duration::from_secs(86400);
+    wake.map_or(DAY, |t| t.saturating_duration_since(now).min(DAY))
 }
 
 fn read(path: &str) -> String {
@@ -105,13 +115,13 @@ fn block_bluetooth() -> std::io::Result<()> {
 
 // Charge mode
 
-fn back_to_conservation(full_since: &mut Option<Instant>, now: Instant, wait: Duration) {
+fn back_to_conservation(full_since: &mut Option<Instant>, now: Instant, wait: Option<Duration>) {
     if charge_mode().is_none_or(|m| m == "Long_Life") || capacity() < 99 {
         *full_since = None;
         return;
     }
     let since = *full_since.get_or_insert(now);
-    if now.duration_since(since) < wait {
+    if wait.is_none_or(|w| now.duration_since(since) < w) {
         return;
     }
     *full_since = None;
@@ -138,8 +148,9 @@ fn watch(bus: &Connection, rule: MatchRule<'static>, flag: &Arc<AtomicBool>) -> 
 }
 
 fn run() -> Result<(), dbus::Error> {
-    let bt_wait = delay("ECONOME_BT_DELAI", 10);
-    let full_wait = delay("ECONOME_PLEIN_DELAI", 20);
+    let env = |var| std::env::var(var).ok();
+    let bt_wait = delay(env("ECONOME_BT_DELAI").as_deref(), 10);
+    let full_wait = delay(env("ECONOME_PLEIN_DELAI").as_deref(), 20);
     let bus = Connection::new_system()?;
     let power = Arc::new(AtomicBool::new(true));
     let bt = Arc::new(AtomicBool::new(true));
@@ -180,7 +191,7 @@ fn run() -> Result<(), dbus::Error> {
         if bt_check.is_some_and(|t| t <= now) {
             bt_check = None;
             if bluetooth_idle(&bus) {
-                bt_deadline.get_or_insert(now + bt_wait);
+                bt_deadline = bt_deadline.or_else(|| now.checked_add(bt_wait?));
             } else {
                 bt_deadline = None;
             }
@@ -188,14 +199,13 @@ fn run() -> Result<(), dbus::Error> {
         if bt_deadline.is_some_and(|t| t <= now) {
             bt_deadline = None;
             if bluetooth_idle(&bus) && block_bluetooth().is_ok() {
-                let min = bt_wait.as_secs() / 60;
+                let min = bt_wait.unwrap_or_default().as_secs() / 60;
                 notify("network-bluetooth-inactive", "Bluetooth coupé", &format!("Aucun appareil connecté depuis {min} min."));
             }
         }
 
         let wake = [next_poll, bt_check, bt_deadline].into_iter().flatten().min();
-        let timeout = wake.map_or(Duration::from_secs(86400), |t| t.saturating_duration_since(Instant::now()));
-        bus.process(timeout)?;
+        bus.process(sleep_time(wake, Instant::now()))?;
     }
 }
 
@@ -219,5 +229,26 @@ fn main() {
             eprintln!("usage : econome [etat]");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delays() {
+        assert_eq!(delay(None, 10), Some(Duration::from_secs(600)));
+        assert_eq!(delay(Some("30"), 10), Some(Duration::from_secs(30)));
+        assert_eq!(delay(Some("jamais"), 10), None);
+    }
+
+    #[test]
+    fn a_wait_always_fits_libdbus() {
+        let now = Instant::now();
+        let far = sleep_time(Some(now + Duration::from_secs(999_999_999)), now);
+        assert!(i32::try_from(far.as_millis()).is_ok());
+        assert_eq!(sleep_time(Some(now + AC_POLL), now), AC_POLL);
+        assert_eq!(sleep_time(Some(now), now + AC_POLL), Duration::ZERO);
     }
 }

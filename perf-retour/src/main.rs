@@ -122,13 +122,18 @@ fn pen_count() -> u64 {
 }
 
 /// a video or a presentation keeping the screen on; the battery applet's manual
-/// block and ecran-noir (kde-inhibit) are not him using the PC
+/// block is not him using the PC, and with the screens off nothing counts:
+/// ecran-noir goes through kde-inhibit, which shows up under a translated name
 fn screen_kept_on() -> Option<String> {
+    let mut outputs = fs::read_dir("/sys/class/drm").ok()?.flatten();
+    if !outputs.any(|o| read(&format!("{}/dpms", o.path().display())) == "On") {
+        return None;
+    }
     let bus = Connection::new_session().ok()?;
     let agent = bus.with_proxy("org.kde.Solid.PowerManagement", "/org/kde/Solid/PowerManagement/PolicyAgent", T);
     let list: Vec<(String, String, String, String, u32)> = agent.get("org.kde.Solid.PowerManagement.PolicyAgent", "ActiveInhibitions").ok()?;
     list.into_iter()
-        .find(|(_, app, ..)| !["org.kde.plasmashell", "kde-inhibit", "ecran-noir"].contains(&app.as_str()))
+        .find(|(_, app, ..)| app != "org.kde.plasmashell")
         .map(|(_, app, ..)| app)
 }
 
