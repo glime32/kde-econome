@@ -31,6 +31,8 @@ Made on a Lenovo Yoga 7 2-in-1 (ideapad-laptop). A laptop whose battery has `cha
 
 ## Install
 
+**Download:** [latest release](https://github.com/glime32/kde-econome/releases/latest), built for Linux x86-64.
+
 Needs KDE Plasma 6, power-profiles-daemon, BlueZ, UPower and Rust (`cargo`).
 
 ```bash

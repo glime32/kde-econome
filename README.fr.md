@@ -31,6 +31,8 @@ Fait sur un Lenovo Yoga 7 2-en-1 (ideapad-laptop). Un portable dont la batterie 
 
 ## Installation
 
+**Télécharger :** [dernière version](https://github.com/glime32/kde-econome/releases/latest), déjà compilé pour Linux x86-64.
+
 Il faut KDE Plasma 6, power-profiles-daemon, BlueZ, UPower et Rust (`cargo`).
 
 ```bash
