@@ -15,11 +15,24 @@ esac
 # Au démarrage, le pilote ideapad peut arriver un peu après : on l'attend 10 s max
 i=0
 while [ ! -e "$CT" ] && [ ! -e "$OLD" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+# La charge change 2 à 3 s après l'ordre, et UPower relit la batterie trop tôt, puis attend
+# jusqu'à 30 s : un événement udev à chaque changement d'état la lui fait relire tout de suite.
+BAT=/sys/class/power_supply/BAT0
+prevenir() {
+    setsid sh -c '
+        avant=$1; i=0
+        while [ $i -lt 32 ]; do
+            sleep 0.25; i=$((i + 1))
+            read -r s < "$0/status" || exit
+            [ "$s" = "$avant" ] || { echo change > "$0/uevent"; avant=$s; }
+        done' "$BAT" "$etat" < /dev/null > /dev/null 2>&1 &
+}
+etat=$(cat "$BAT/status" 2>/dev/null)
 if [ -e "$CT" ] && grep -qw -- "$v" "$CT"; then
-    printf '%s\n' "$v" > "$CT" && exit 0
+    printf '%s\n' "$v" > "$CT" && { prevenir; exit 0; }
 fi
 if [ -n "$o" ] && [ -e "$OLD" ]; then
-    printf '%s\n' "$o" > "$OLD" && exit 0
+    printf '%s\n' "$o" > "$OLD" && { prevenir; exit 0; }
 fi
 echo "batterie-mode : mode $v indisponible sur ce PC" >&2
 exit 1
