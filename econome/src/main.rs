@@ -1,12 +1,16 @@
-// econome: two small battery savings in one sleeping process.
+// econome: two small battery savings and the charge log in one sleeping process.
 //   - Bluetooth is rfkill-blocked after 10 min with nothing connected
 //   - plugged in, full, and not in Conservation for 20 min: back to Conservation
+//   - charge.rs: what the battery does while plugged in, and why (`journaux charge`)
 //
 // It waits on the system bus (UPower, BlueZ). The only timers: every 5 min while
 // on AC (the charge mode has no signal), and the Bluetooth deadline when armed.
 //
 // Command line: econome            daemon
 //               econome etat
+
+mod charge;
+mod journal;
 
 use dbus::arg::{prop_cast, PropMap, RefArg, Variant};
 use dbus::blocking::stdintf::org_freedesktop_dbus::ObjectManager;
@@ -154,11 +158,20 @@ fn run() -> Result<(), dbus::Error> {
     let bus = Connection::new_system()?;
     let power = Arc::new(AtomicBool::new(true));
     let bt = Arc::new(AtomicBool::new(true));
+    let charge = Arc::new(AtomicBool::new(true));
 
     let upower = MatchRule::new_signal(PROPS, "PropertiesChanged")
         .with_sender("org.freedesktop.UPower")
         .with_path("/org/freedesktop/UPower");
     watch(&bus, upower.static_clone(), &power)?;
+    let profile = MatchRule::new_signal(PROPS, "PropertiesChanged")
+        .with_path("/org/freedesktop/UPower/PowerProfiles");
+    watch(&bus, profile.static_clone(), &charge)?;
+    // UPower refreshes the battery every 30 s: only listened to while plugged in
+    let battery_rule = MatchRule::new_signal(PROPS, "PropertiesChanged")
+        .with_path("/org/freedesktop/UPower/devices/battery_BAT0");
+    watch(&bus, battery_rule.static_clone(), &charge)?;
+    bus.remove_match_no_cb(&battery_rule.match_str())?;
     let bluez = MatchRule::new_signal(PROPS, "PropertiesChanged")
         .with_sender("org.bluez")
         .with_namespaced_path("/org/bluez");
@@ -172,6 +185,8 @@ fn run() -> Result<(), dbus::Error> {
     let mut full_since: Option<Instant> = None;
     let mut bt_check: Option<Instant> = None;
     let mut bt_deadline: Option<Instant> = None;
+    let mut log = charge::Charge::default();
+    let mut plugged = false;
 
     loop {
         let now = Instant::now();
@@ -183,6 +198,16 @@ fn run() -> Result<(), dbus::Error> {
                 back_to_conservation(&mut full_since, now, full_wait);
             }
             next_poll = (!battery).then(|| now + AC_POLL);
+            charge.store(true, Ordering::Relaxed);
+        }
+        if charge.swap(false, Ordering::Relaxed) && log.noter(now) != plugged {
+            plugged = !plugged;
+            let rule = battery_rule.match_str();
+            if plugged {
+                bus.add_match_no_cb(&rule)?;
+            } else {
+                bus.remove_match_no_cb(&rule)?;
+            }
         }
 
         if bt.swap(false, Ordering::Relaxed) {
@@ -214,6 +239,7 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] => {
+            journal::ouvrir("charge", env!("CARGO_PKG_VERSION"));
             if let Err(e) = run() {
                 eprintln!("econome : {e}");
                 std::process::exit(1);

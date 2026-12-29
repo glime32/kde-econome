@@ -13,6 +13,8 @@
 - **Bluetooth** : allumé depuis 10 minutes sans aucun appareil connecté, toutes les radios Bluetooth sont coupées, comme avec le bouton de Plasma, et une notification le dit. Pour le rallumer, le bouton habituel.
 - **Plafond de charge** : branché, à 99 % ou plus et hors Conservation depuis 20 minutes, la batterie repasse en Conservation (avec `batterie-mode`, plus bas), et une notification le dit. Pour le jour où tu as chargé à 100 % avant de partir et où tu as oublié de revenir.
 
+- **Journal de la charge** : chaque branchement, chaque changement et un relevé par minute pendant la charge, avec le niveau, les watts, le mode et le profil. Branchée sans charger, la batterie a sa raison notée à côté : pleine, Conservation, chargeur dépassé ou micrologiciel. Une ligne JSON par événement dans `~/.local/state/journaux/charge/`, que [journaux](https://github.com/glime32/journaux) sait lire (`journaux charge`).
+
 Il attend sur le bus système (UPower, BlueZ). Ses seuls minuteurs : toutes les 5 minutes sur secteur, parce que le mode de charge n'envoie aucun signal, et l'échéance du Bluetooth quand elle est armée. Moins de 4 Mo de mémoire.
 
 Les premières versions faisaient aussi passer l'écran en 60 Hz sur batterie et à sa fréquence la plus haute sur secteur. C'est retiré : sur le portable pour lequel il est fait, chaque changement de fréquence faisait perdre à la dalle son auto-rafraîchissement (PSR) jusqu'au redémarrage suivant, ce qui coûtait plus que la baisse de fréquence ne rapportait (mesuré au repos : 2,95 W avec le PSR, 4,08 W sans, en 60 Hz tous les deux).

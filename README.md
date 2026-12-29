@@ -13,6 +13,8 @@
 - **Bluetooth**: after 10 minutes switched on with no device connected, every Bluetooth radio is soft-blocked, like Plasma's own toggle, and a notification says so. Turn it back on with the usual button.
 - **Charge limit**: plugged in, at 99 % or more and not in Conservation for 20 minutes, the battery goes back to Conservation (through `batterie-mode`, below), with a notification. For the day you charged to 100 % before a trip and never switched back.
 
+- **Charge log**: every plug and unplug, every change, and one reading per minute while charging, with the level, the watts, the mode and the profile. When the battery is plugged in and not charging, the reason is written next to it: full, Conservation, charger overloaded or firmware. One JSON line per event in `~/.local/state/journaux/charge/`, which [journaux](https://github.com/glime32/journaux) can read (`journaux charge`).
+
 It waits on the system bus (UPower, BlueZ). The only timers: every 5 minutes while on AC, since the charge mode has no change signal, and the Bluetooth deadline when it is armed. Under 4 MB of RAM.
 
 Earlier versions also switched the screen between 60 Hz on battery and its fastest rate on AC. That part is gone: on the laptop it was made for, every change of refresh rate made the panel lose its self-refresh (PSR) until the next reboot, which cost more than the lower rate saved (measured at rest: 2.95 W with PSR, 4.08 W without, both at 60 Hz).
